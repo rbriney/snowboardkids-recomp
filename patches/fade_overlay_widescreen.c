@@ -5,6 +5,7 @@
 #include "race_split_screen.h"
 #include "podium_scene.h"
 #include "training_viewport.h"
+#include "netplay_view.h"
 #include "PR/gu.h"
 
 #include "game/engine/render_callback.h"
@@ -46,6 +47,10 @@ extern void initMenuAsciiFontTexture(void);
 
 static s32 raceViewportUsesColumns(s32 index) {
     ViewportState *viewport = &gViewportStates[index];
+    // Netplay view layouts (patches/netplay_view.c) place their own views; none of them is a split-screen column.
+    if (netplayViewLayout() != NETPLAY_LAYOUT_NONE) {
+        return 0;
+    }
     return gRaceCameras[index].initialized.value != 0 && viewport->screenBoundsValid != 0 &&
            viewport->right - viewport->left <= FRAMEBUFFER_WIDTH / 2;
 }
@@ -54,7 +59,11 @@ static void setViewportScissorAlignment(s32 index) {
     ViewportState *viewport = &gViewportStates[index];
     // @recomp A nonzero scale identifies training's opening viewport transition. match its scissor to the widening view.
     f32 trainingScale = trainingViewportTransitionScale(index);
-    if (trainingScale != 0.0f) {
+    if (netplayViewRole(index) == NETPLAY_VIEW_PIP) {
+        // A netplay picture-in-picture window keeps its place against the right edge of the output.
+        gEXSetScissorAlign(gRegionAllocPtr++, G_EX_ORIGIN_RIGHT, G_EX_ORIGIN_RIGHT,
+                          -FRAMEBUFFER_WIDTH, 0, -FRAMEBUFFER_WIDTH, 0, 0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT);
+    } else if (trainingScale != 0.0f) {
         f32 outputScale = recomp_get_target_aspect_ratio(4.0f / 3.0f) / (4.0f / 3.0f);
         f32 insetPosition = FRAMEBUFFER_WIDTH / 2 +
                             (viewport->left - FRAMEBUFFER_WIDTH / 2) * trainingScale / outputScale;
@@ -85,7 +94,9 @@ static void setViewportScissorAlignment(s32 index) {
 
 static void emitRaceViewport(void) {
     Vp *viewport = &gCurrentFrameRenderData->viewport.viewports[gCurrentViewportIndex];
-    if (raceViewportUsesColumns(gCurrentViewportIndex) ||
+    if (netplayViewRole(gCurrentViewportIndex) == NETPLAY_VIEW_PIP) {
+        gEXViewport(gRegionAllocPtr++, G_EX_ORIGIN_RIGHT, viewport);
+    } else if (raceViewportUsesColumns(gCurrentViewportIndex) ||
         trainingViewportTransitionScale(gCurrentViewportIndex) != 0.0f ||
         (gCurrentViewportIndex == 2 && isPodiumViewport(gCurrentViewportIndex))) {
         gEXViewport(gRegionAllocPtr++, G_EX_ORIGIN_CENTER, viewport);
@@ -108,7 +119,7 @@ static void drawRaceViewportDividers(void) {
            hud->callback != drawTwoPlayerRaceHud && hud->callback != drawMultiplayerRaceHud) {
         hud = hud->next;
     }
-    if (hud == NULL) {
+    if (hud == NULL || netplayViewLayout() == NETPLAY_LAYOUT_PIP) {
         return;
     }
 
@@ -238,6 +249,7 @@ static void pushViewportProjectionMatrixGroup(u32 base) {
     u32 id = base | gCurrentViewportIndex;
     u32 component = viewportCameraRotationCut(base) ? G_EX_COMPONENT_SKIP : G_EX_COMPONENT_INTERPOLATE;
     u32 aspect = raceViewportUsesColumns(gCurrentViewportIndex) ||
+                 netplayViewRole(gCurrentViewportIndex) == NETPLAY_VIEW_PIP ||
                  trainingViewportTransitionScale(gCurrentViewportIndex) != 0.0f ?
                      G_EX_ASPECT_ADJUST : G_EX_ASPECT_AUTO;
 
@@ -282,6 +294,9 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
         }
     }
 
+    // Netplay view layouts move the viewports for this frame's drawing only (undone at the end of this function).
+    netplayViewBegin();
+
     sViewportRenderFrame++;
     for (i = 0; i < VIEWPORT_COUNT; i++) {
         splitFrame |= raceViewportUsesColumns(i);
@@ -315,10 +330,19 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
     gRenderMatricesDirty = 1;
 
     upperMask = 0xFFFF0000;
-    for (gCurrentViewportIndex = 0; gCurrentViewportIndex < VIEWPORT_COUNT; gCurrentViewportIndex++) {
+    // @recomp Draw in the netplay view layout's order (the full-screen view first, small windows on top of it);
+    // without a layout this is the original 0-3.
+    for (s32 orderIndex = 0; orderIndex < VIEWPORT_COUNT; orderIndex++) {
+        gCurrentViewportIndex = netplayViewOrder(orderIndex);
         if (gViewportStates[gCurrentViewportIndex].screenBoundsValid != 0) {
+            s32 pipView = netplayViewRole(gCurrentViewportIndex) == NETPLAY_VIEW_PIP;
             gCurrentFrameRenderData->viewport.viewports[gCurrentViewportIndex] =
                 gViewportStates[gCurrentViewportIndex].viewport;
+            if (pipView) {
+                // Relative to the right edge of the output (emitRaceViewport uses G_EX_ORIGIN_RIGHT).
+                gCurrentFrameRenderData->viewport.viewports[gCurrentViewportIndex].vp.vtrans[0] -=
+                    FRAMEBUFFER_WIDTH * 4;
+            }
             // @recomp A nonzero scale selects training's opening transition so viewport width expands gradually.
             if (trainingViewportTransitionScale(gCurrentViewportIndex) != 0.0f) {
                 Vp *viewport = &gCurrentFrameRenderData->viewport.viewports[gCurrentViewportIndex];
@@ -386,6 +410,12 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
                 gViewportStates[gCurrentViewportIndex].bottom
             );
             hasModelCallbacks = 0;
+            if (pipView) {
+                // The window's depth clear and fills follow it to the right edge.
+                gEXSetRectAspect(gRegionAllocPtr++, G_EX_ASPECT_ADJUST);
+                gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_RIGHT, G_EX_ORIGIN_RIGHT,
+                               -FRAMEBUFFER_WIDTH * 4, 0, -FRAMEBUFFER_WIDTH * 4, 0);
+            }
 
             if (gViewportStates[gCurrentViewportIndex].clearFramebuffer != 0) {
                 gDPPipeSync(gRegionAllocPtr++);
@@ -563,7 +593,10 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
                 gEXPopMatrixGroup(gRegionAllocPtr++, G_MTX_PROJECTION);
             }
 
-            if ((gRaceForegroundRenderCallbackList != NULL) || (gRaceOverlayRenderCallbackList != NULL)) {
+            if (pipView) {
+                // A small window shows the player's name and race position instead of their HUD.
+                netplayViewDrawPipLabel(gCurrentViewportIndex);
+            } else if ((gRaceForegroundRenderCallbackList != NULL) || (gRaceOverlayRenderCallbackList != NULL)) {
                 if (raceViewportUsesColumns(gCurrentViewportIndex)) {
                     // Keep the authored HUD group centred in its physical quadrant without stretching sprites.
                     f32 shift = (gMenuViewportCenterX - FRAMEBUFFER_WIDTH / 2) * (aspectScale - 1.0f) * 4.0f;
@@ -583,8 +616,13 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
             }
 
             if (gViewportStates[gCurrentViewportIndex].overlayAlpha != 0) {
-                gEXSetRectAspect(gRegionAllocPtr++, G_EX_ASPECT_AUTO);
-                gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+                gEXSetRectAspect(gRegionAllocPtr++, pipView ? G_EX_ASPECT_ADJUST : G_EX_ASPECT_AUTO);
+                if (pipView) {
+                    gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_RIGHT, G_EX_ORIGIN_RIGHT,
+                                   -FRAMEBUFFER_WIDTH * 4, 0, -FRAMEBUFFER_WIDTH * 4, 0);
+                } else {
+                    gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+                }
                 // @recomp Align the shade to the animated side bounds only during training's opening transition.
                 if (trainingViewportTransitionScale(gCurrentViewportIndex) != 0.0f) {
                     ViewportState *viewport = &gViewportStates[gCurrentViewportIndex];
@@ -627,8 +665,13 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
                 gEXSetScissorAspect(gRegionAllocPtr++, G_EX_ASPECT_AUTO);
             }
             gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+            if (pipView) {
+                gEXSetRectAspect(gRegionAllocPtr++, (splitFrame || trainingViewportTransitionActive) ?
+                                                        G_EX_ASPECT_ADJUST : G_EX_ASPECT_AUTO);
+            }
         }
     }
+    gCurrentViewportIndex = VIEWPORT_COUNT;
 
     // @recomp Preserve each region's foreground menu bounds. JP derives the
     // sliding preview clips from these dimensions instead of using US constants.
@@ -710,6 +753,8 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
     gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
     gEXSetScissorAlign(gRegionAllocPtr++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE,
                       0, 0, 0, 0, 0, 0, FRAMEBUFFER_WIDTH, FRAMEBUFFER_HEIGHT);
+
+    netplayViewEnd();
 }
 
 #undef VIEWPORT_COUNT

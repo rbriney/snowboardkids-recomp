@@ -1,5 +1,6 @@
 #include "patches.h"
 #include "race_split_screen.h"
+#include "netplay_view.h"
 #include "game/engine/asset_manager.h"
 #include "game/engine/relocatable_heap.h"
 #include "game/engine/viewport_manager.h"
@@ -28,9 +29,18 @@ void anchorGridHudGroup(s32 side) {
     gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, offset, 0, offset, 0);
 }
 
+extern void drawSinglePlayerRaceHudForPlayer(s32 player);
+
 RECOMP_PATCH void drawMultiplayerRaceHud(void *arg0) {
     RacePlayer *player;
     AssetTable *texture;
+
+    // @recomp Netplay own view (patches/netplay_view.c): the local player's view fills the screen, so use the
+    // one-player HUD layout.
+    if (netplayViewRole(gCurrentViewportIndex) == NETPLAY_VIEW_MAIN) {
+        drawSinglePlayerRaceHudForPlayer(gCurrentViewportIndex);
+        return;
+    }
 
     anchorGridHudGroup(1);
 
@@ -77,6 +87,11 @@ RECOMP_PATCH void drawMultiplayerScoreAndLapCounter(void *arg0) {
     s32 x;
     s32 palette;
     char buffer[0x20];
+
+    // @recomp Netplay own view: the one-player HUD (drawMultiplayerRaceHud) already shows the score and lap.
+    if (netplayViewRole(gCurrentViewportIndex) == NETPLAY_VIEW_MAIN) {
+        return;
+    }
 
     anchorGridHudGroup(1);
     _Sprintf(buffer, gRaceHudMultiplayerScoreFormat, gRacePlayers[gCurrentViewportIndex].state.score);

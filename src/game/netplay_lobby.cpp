@@ -44,7 +44,9 @@ struct Settings {
     uint32_t total_players = 2; // host
     uint32_t local_players = 1;
     std::string join_address;   // last typed address
-    bool own_view = false;      // show only this device's player, full screen (one player on this device)
+    uint32_t view = 0;          // races: 0 split screen, 1 only this device's players, 2 also the others in small
+                                // windows (netplay_view.c)
+    std::string name;           // player name shown to the others
 };
 
 std::filesystem::path settings_path() {
@@ -69,7 +71,9 @@ Settings load_settings() {
         } else if (key == "address") {
             settings.join_address = value;
         } else if (key == "ownview") {
-            settings.own_view = value == "1";
+            settings.view = std::clamp(std::atoi(value.c_str()), 0, 2);
+        } else if (key == "name") {
+            settings.name = value;
         }
     }
     return settings;
@@ -80,7 +84,8 @@ void save_settings(const Settings& settings) {
     out << "players=" << settings.total_players << "\n";
     out << "local=" << settings.local_players << "\n";
     out << "address=" << settings.join_address << "\n";
-    out << "ownview=" << (settings.own_view ? 1 : 0) << "\n";
+    out << "ownview=" << settings.view << "\n";
+    out << "name=" << settings.name << "\n";
 }
 
 void set_env(const char* name, const std::string& value) {
@@ -117,8 +122,9 @@ struct Lobby {
     std::array<std::string, max_listed_hosts> listed_addresses{};
     recompui::TextInput* address_input = nullptr;
     recompui::Radio* join_local_players = nullptr;
-    recompui::Toggle* host_own_view = nullptr;
-    recompui::Toggle* join_own_view = nullptr;
+    recompui::Radio* host_view = nullptr;
+    recompui::Radio* join_view = nullptr;
+    recompui::TextInput* name_input = nullptr;
     recompui::Label* join_message = nullptr;  // why the last attempt to join ended
     std::u8string game_id;
 
@@ -139,8 +145,9 @@ void show_page(Page page);
 
 // Applies the settings and opens the waiting room; the game is launched once the host starts it.
 void start_with_env(Page from) {
-    // Own view only applies with a single player on this device (netplay ignores it otherwise).
-    set_env("SK1_NET_OWN_VIEW", lobby.settings.own_view ? "1" : "");
+    // The view layouts depend on how many players this device has (patches/netplay_view.c).
+    set_env("SK1_NET_OWN_VIEW", lobby.settings.view != 0 ? std::to_string(lobby.settings.view) : "");
+    set_env("SK1_NET_NAME", lobby.settings.name);
     save_settings(lobby.settings);
     sk1net::stop_discovery();
     const std::filesystem::path save = recomp::get_config_path() / "saves" / (lobby.game_id + u8".bin");
@@ -184,8 +191,8 @@ void join_game(const std::string& address) {
 
 void show_page(Page page) {
     lobby.page = page;
-    lobby.host_own_view->set_checked(lobby.settings.own_view);
-    lobby.join_own_view->set_checked(lobby.settings.own_view);
+    lobby.host_view->set_index(lobby.settings.view);
+    lobby.join_view->set_index(lobby.settings.view);
     lobby.choose_page->set_display(page == Page::Choose ? recompui::Display::Flex : recompui::Display::None);
     lobby.host_page->set_display(page == Page::Host ? recompui::Display::Flex : recompui::Display::None);
     lobby.join_page->set_display(page == Page::Join ? recompui::Display::Flex : recompui::Display::None);
@@ -232,26 +239,27 @@ recompui::Element* make_row(recompui::Element* parent) {
     return row;
 }
 
-// "Show only my player" toggle; the host and join pages each have one, kept in step through the settings.
-recompui::Toggle* make_own_view_row(recompui::Element* parent) {
-    using namespace recompui;
-    Element* row = make_row(parent);
-    row->set_align_items(AlignItems::Center);
-    Toggle* toggle = lobby.context.create_element<Toggle>(row);
-    toggle->set_checked(lobby.settings.own_view);
-    toggle->add_checked_callback([](bool checked) { lobby.settings.own_view = checked; });
-    Label* label = lobby.context.create_element<Label>(row,
-        "Show only my player, full screen (with one player on this device)", LabelStyle::Normal);
-    label->set_white_space(WhiteSpace::Normal);
-    return toggle;
-}
-
 recompui::Radio* make_radio(recompui::Element* parent, const std::vector<std::string>& options, uint32_t index) {
     recompui::Radio* radio = lobby.context.create_element<recompui::Radio>(parent);
     for (const std::string& option : options) {
         radio->add_option(option);
     }
     radio->set_index(index);
+    return radio;
+}
+
+// How races are shown on this device; the host and join pages each have one, kept in step through the settings.
+recompui::Radio* make_view_choice(recompui::Element* parent) {
+    using namespace recompui;
+    lobby.context.create_element<Label>(parent, "Races on this device", LabelStyle::Large);
+    Radio* radio = make_radio(parent, { "Split screen", "Only my player", "My player + the others small" },
+        lobby.settings.view);
+    radio->add_index_changed_callback([](uint32_t index) { lobby.settings.view = index; });
+    Label* note = lobby.context.create_element<Label>(parent,
+        "With one player on this device, your view fills the screen; \"the others small\" adds everyone else's view "
+        "in small windows, in race order. With two players on this device, you see just your two views.",
+        LabelStyle::Normal);
+    note->set_white_space(WhiteSpace::Normal);
     return radio;
 }
 
@@ -290,6 +298,18 @@ void create_lobby() {
         "Play with up to four players on other phones or PCs on the same network. Everyone needs this version of "
         "the game and the same ROM.", LabelStyle::Normal);
     intro->set_white_space(WhiteSpace::Normal);
+    lobby.context.create_element<Label>(lobby.choose_page, "Your name", LabelStyle::Large);
+    lobby.name_input = lobby.context.create_element<TextInput>(lobby.choose_page);
+    lobby.name_input->set_width(500, Unit::Dp);
+    lobby.name_input->set_text(lobby.settings.name);
+    lobby.name_input->add_text_changed_callback([](const std::string& text) { lobby.settings.name = text; });
+    lobby.name_input->set_focus_callback([](bool focused) {
+        if (focused) {
+            SDL_StartTextInput();
+        } else {
+            SDL_StopTextInput();
+        }
+    });
     Element* choices = make_row(lobby.choose_page);
     lobby.host_choice = lobby.context.create_element<Button>(choices, "Host a game", ButtonStyle::Primary);
     lobby.host_choice->add_pressed_callback([]() { show_page(Page::Host); });
@@ -305,7 +325,7 @@ void create_lobby() {
     host_intro->set_white_space(WhiteSpace::Normal);
     lobby.context.create_element<Label>(lobby.host_page, "Players on this device", LabelStyle::Large);
     lobby.host_local_players = make_radio(lobby.host_page, { "1", "2", "3" }, lobby.settings.local_players - 1);
-    lobby.host_own_view = make_own_view_row(lobby.host_page);
+    lobby.host_view = make_view_choice(lobby.host_page);
     lobby.host_address = lobby.context.create_element<Label>(lobby.host_page, "", LabelStyle::Normal);
     lobby.host_address->set_white_space(WhiteSpace::Normal);
     Element* host_actions = make_row(lobby.host_page);
@@ -346,7 +366,7 @@ void create_lobby() {
     join_address->add_pressed_callback([]() { join_game(lobby.settings.join_address); });
     lobby.context.create_element<Label>(lobby.join_page, "Players on this device", LabelStyle::Large);
     lobby.join_local_players = make_radio(lobby.join_page, { "1", "2", "3" }, lobby.settings.local_players - 1);
-    lobby.join_own_view = make_own_view_row(lobby.join_page);
+    lobby.join_view = make_view_choice(lobby.join_page);
     Button* join_back = lobby.context.create_element<Button>(lobby.join_page, "Back", ButtonStyle::Tertiary);
     join_back->add_pressed_callback([]() { show_page(Page::Choose); });
 
@@ -380,6 +400,7 @@ void sk1net_lobby::open(const std::u8string& game_id, std::function<void()> star
     }
     lobby.context.open();
     lobby.join_message->set_text("");
+    lobby.name_input->set_text(lobby.settings.name);
     lobby.context.close();
     sk1net_overlay::install(); // its frame hook also refreshes the lobby
     lobby.context.open();

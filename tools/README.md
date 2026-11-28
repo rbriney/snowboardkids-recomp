@@ -15,6 +15,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-windows.ps1
 | `build-apk.ps1 [-Install]` | Debug APK from the native build, optionally installed with adb |
 | `replay-test.ps1` | Replays a determinism recording and prints the report |
 | `netplay-test.ps1` | Runs several copies against each other over 127.0.0.1 from a recording (see the script's header) |
+| `capture-windows.ps1 -OutDir path` | Screenshots every running copy's window (host first), e.g. during a netplay test |
 
 Tool locations (Android SDK and NDK, the MIPS-capable LLVM, Visual Studio Build Tools) are set near the top of each
 script; change them to match your machine. Release signing is in `android\sign-release.ps1`.

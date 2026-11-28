@@ -93,7 +93,8 @@ constexpr socket_t invalid_socket = -1;
 using clock_type = std::chrono::steady_clock;
 
 constexpr uint32_t packet_magic = 0x4E314B53; // "SK1N"
-constexpr uint16_t protocol_version = 8; // 7: internet play (Ping/Pong, adaptive input delay); 8: host music flag
+constexpr uint16_t protocol_version = 9; // 7: internet play (Ping/Pong, adaptive input delay); 8: host music flag;
+                                         // 9: player names
 constexpr uint32_t save_size = 0x8000;
 constexpr uint32_t chunk_size = 1024;
 constexpr uint32_t chunk_count = save_size / chunk_size;
@@ -138,6 +139,8 @@ enum PacketType : uint8_t {
     Pong = 15,
 };
 
+constexpr size_t name_length = 12; // player names on the wire, NUL-padded
+
 #pragma pack(push, 1)
 struct Header {
     uint32_t magic;
@@ -150,6 +153,7 @@ struct HelloPacket {
     uint8_t local_players;
     uint8_t padding[3];
     uint32_t have_mask;
+    char name[name_length]; // the joiner's player name (SK1_NET_NAME)
 };
 struct WelcomePacket {
     Header header;
@@ -182,6 +186,7 @@ struct StartPacket {
     uint8_t owners[port_count];
     uint8_t delay; // input delay in ticks, chosen from the measured round trips
     uint8_t padding[2];
+    char names[port_count][name_length]; // each port's player name
 };
 struct PingPacket {
     Header header;
@@ -262,6 +267,7 @@ struct Client {
     float rtt_high_ms = 0.0f;    // 80th percentile of the recent round trips, which the input delay is based on
     std::array<float, ping_samples> rtt_samples{};
     uint32_t rtt_count = 0;
+    std::string name;            // player name from its HELLO
 };
 
 struct Session {
@@ -290,6 +296,7 @@ struct Session {
     uint8_t total_ports = 2;
     uint32_t delay = 3;
     std::array<uint8_t, port_count> owners{ no_owner, no_owner, no_owner, no_owner };
+    std::array<std::string, port_count> port_names{}; // shown on picture-in-picture windows
 
     socket_t sock = invalid_socket;
     sockaddr_in host_address{};
@@ -718,9 +725,48 @@ uint32_t delay_for_pings() {
     return std::clamp<uint32_t>(ticks, 3, max_adaptive_delay);
 }
 
+std::string clean_player_name(const std::string& text) {
+    std::string name;
+    for (char c : text) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c == ' ' && !name.empty())) {
+            name += c;
+        }
+        if (name.size() >= name_length - 2) {
+            break;
+        }
+    }
+    while (!name.empty() && name.back() == ' ') {
+        name.pop_back();
+    }
+    return name;
+}
+
 uint32_t now_millis() {
     return static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(clock_type::now().time_since_epoch()).count());
+}
+
+// This device's player name (SK1_NET_NAME, set from the Netplay screen): capitals, digits and spaces only, which
+// the game's font can draw, at most name_length - 1 characters.
+std::string my_player_name() {
+    return clean_player_name(std::getenv("SK1_NET_NAME") != nullptr ? std::getenv("SK1_NET_NAME") : "");
+}
+
+// Host: every port's player name, from the owner of the port.
+void fill_port_names() {
+    for (uint32_t p = 0; p < port_count; p++) {
+        const uint8_t owner = session.owners[p];
+        if (owner == host_id) {
+            session.port_names[p] = my_player_name();
+        } else if (owner >= 1 && owner <= max_clients) {
+            session.port_names[p] = session.clients[owner - 1].name;
+        } else {
+            session.port_names[p].clear();
+        }
+    }
 }
 
 void send_start(const sockaddr_in& to) {
@@ -729,6 +775,10 @@ void send_start(const sockaddr_in& to) {
     s.delay = static_cast<uint8_t>(session.delay);
     s.total_ports = session.total_ports;
     std::memcpy(s.owners, session.owners.data(), port_count);
+    fill_port_names();
+    for (uint32_t p = 0; p < port_count; p++) {
+        std::strncpy(s.names[p], session.port_names[p].c_str(), name_length - 1);
+    }
     send_to(to, &s, sizeof(s));
 }
 
@@ -766,6 +816,9 @@ void send_leave(const sockaddr_in& to) {
 
 void start_session() {
     session.started = true;
+    if (session.is_host) {
+        fill_port_names();
+    }
     std::string layout;
     for (uint32_t p = 0; p < session.total_ports; p++) {
         layout += " P" + std::to_string(p + 1) + "=" +
@@ -774,7 +827,8 @@ void start_session() {
     log_msg("session started: %u players, input delay %u ticks;%s", session.total_ports, session.delay,
         layout.c_str());
     // Several players on this machine need their controllers assigned to its ports.
-    if (session.local_players > 1) {
+    // (Not in scripted tests: their inputs come from a recording, and the assignment dialog would cover the game.)
+    if (session.local_players > 1 && !session.scripted) {
         recompinput::players::request_game_player_count(session.local_players);
     }
 }
@@ -812,6 +866,7 @@ void host_process(const uint8_t* data, size_t size, const Header& h, const socka
             client.address = from;
             client.first_port = session.next_free_port;
             client.local_players = wanted;
+            client.name = clean_player_name(std::string(p.name, strnlen(p.name, name_length)));
             for (uint32_t i = 0; i < wanted; i++) {
                 session.owners[client.first_port + i] = uint8_t(free_slot + 1);
             }
@@ -951,6 +1006,10 @@ void joiner_process(const uint8_t* data, size_t size, const Header& h, const soc
                 std::memcpy(&p, data, sizeof(p));
                 session.total_ports = std::clamp<uint8_t>(p.total_ports, 2, port_count);
                 std::memcpy(session.owners.data(), p.owners, port_count);
+                for (uint32_t port = 0; port < port_count; port++) {
+                    session.port_names[port] = clean_player_name(std::string(p.names[port],
+                        strnlen(p.names[port], name_length)));
+                }
                 if (p.delay >= 1 && p.delay <= 30 && p.delay != session.delay) {
                     set_delay(p.delay);
                 }
@@ -1462,6 +1521,7 @@ void wait_for_start() {
                 fill_header(p.header, Hello);
                 p.local_players = session.local_players;
                 p.have_mask = session.have_mask;
+                std::strncpy(p.name, my_player_name().c_str(), name_length - 1);
                 send_to(session.host_address, &p, sizeof(p));
             }
         }
@@ -1757,13 +1817,33 @@ bool all_inputs_ready(uint32_t t) {
 
 } // namespace
 
-// s32 recomp_get_netplay_view_port(void): with SK1_NET_OWN_VIEW=1 and one player on this device, the port this device
-// shows full screen in multiplayer races (patches/widescreen.c); otherwise -1 (normal split screen).
-extern "C" void recomp_get_netplay_view_port(uint8_t* rdram, recomp_context* ctx) {
-    static const bool enabled = env_uint("SK1_NET_OWN_VIEW", 0, 1, 0) != 0;
-    const bool own_view = enabled && session.enabled && session.started && !session.ended &&
-        session.local_players == 1;
-    _return<s32>(ctx, own_view ? static_cast<s32>(session.first_port) : -1);
+// s32 recomp_get_netplay_view(void), for patches/netplay_view.c: how this device shows a multiplayer race.
+// Bits 0-3: SK1_NET_OWN_VIEW (1: only this device's players, 2: also the others in small windows); bits 8-11: the
+// ports played on this device. 0 outside a running session or with the normal split screen.
+extern "C" void recomp_get_netplay_view(uint8_t* rdram, recomp_context* ctx) {
+    const uint32_t mode = env_uint("SK1_NET_OWN_VIEW", 0, 2, 0);
+    if (mode == 0 || !session.enabled || !session.started || session.ended) {
+        _return<s32>(ctx, 0);
+        return;
+    }
+    const uint32_t local_mask = ((1u << session.local_players) - 1u) << session.first_port;
+    _return<s32>(ctx, static_cast<s32>(mode | (local_mask << 8)));
+}
+
+// s32 recomp_get_netplay_player_name_char(s32 port, s32 index): character `index` of that port's player name (shown
+// on picture-in-picture windows), or 0 past its end. Players without a name are "P1" to "P4".
+extern "C" void recomp_get_netplay_player_name_char(uint8_t* rdram, recomp_context* ctx) {
+    const int32_t port = static_cast<int32_t>(ctx->r4);
+    const int32_t index = static_cast<int32_t>(ctx->r5);
+    if (port < 0 || port >= static_cast<int32_t>(port_count) || index < 0) {
+        _return<s32>(ctx, 0);
+        return;
+    }
+    std::string name = session.port_names[port];
+    if (name.empty()) {
+        name = "P" + std::to_string(port + 1);
+    }
+    _return<s32>(ctx, index < static_cast<int32_t>(name.size()) ? name[index] : 0);
 }
 
 // s32 recomp_get_netplay_player_count(void): the number of players in a running netplay session, or 0 without one.

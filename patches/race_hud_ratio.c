@@ -1,5 +1,6 @@
 #include "patches.h"
 #include "race_split_screen.h"
+#include "netplay_view.h"
 
 #include "game/race/race_state.h"
 #include "game/menu/renderer/menu_render_utils.h"
@@ -166,6 +167,10 @@ void drawSinglePlayerRaceHudForPlayer(s32 player) {
 }
 
 RECOMP_PATCH void drawThreePlayerNoEntryPanel(void *arg0) {
+    // @recomp Netplay view layouts (patches/netplay_view.c) have no empty quadrant.
+    if (netplayViewLayout() != NETPLAY_LAYOUT_NONE) {
+        return;
+    }
     f32 scale = recomp_get_target_aspect_ratio(4.0f / 3.0f) / (4.0f / 3.0f);
     s32 offset = (s32)((HUD_SCREEN_WIDTH / 4) * (scale - 1.0f) * 4.0f + 0.5f);
 
@@ -214,11 +219,24 @@ RECOMP_PATCH void drawRaceCourseProgressMeter(void *arg0) {
         xBase = -8;
         yBase = -0x48;
     }
+    // @recomp Netplay view layouts (patches/netplay_view.c): one view fills the screen, so place the meter as in a
+    // one-player race (to the left of the small windows in picture-in-picture), or as in a two-player race for the
+    // two-row layout. Only the position changes; the meter still runs once per frame as before.
+    if (netplayViewLayout() == NETPLAY_LAYOUT_SINGLE) {
+        xBase = 0x78;
+        yBase = -0x56;
+    } else if (netplayViewLayout() == NETPLAY_LAYOUT_PIP) {
+        xBase = 0x78 - 0x60;
+        yBase = -0x56;
+    } else if (netplayViewLayout() == NETPLAY_LAYOUT_ROWS) {
+        xBase = 0x78;
+        yBase = -0x48;
+    }
 
     // @recomp Expand the scissor and anchor the meter to the edge used by the current layout.
     hudBeginAnchoredDraw();
 
-    hudAnchor(xBase == 0x78 ? G_EX_ORIGIN_RIGHT : G_EX_ORIGIN_CENTER);
+    hudAnchor(xBase == 0x78 || netplayViewLayout() == NETPLAY_LAYOUT_PIP ? G_EX_ORIGIN_RIGHT : G_EX_ORIGIN_CENTER);
     if (xBase == -8) {
         AssetTable *table = getRelocatableHeapBlockBase(RACE_HUD_POPUP_FONT_HANDLE);
         // Match SBK2's covered-edge correction: centre the visible stroke, not the sprite bounds.

@@ -17,8 +17,11 @@
 //   SK1_NET_PLAYERS=<2-4>            host only: start automatically once this many players have joined (tests);
 //                                    otherwise up to four can join and the host presses Start to begin
 //   SK1_NET_DELAY=<ticks>            host only: input delay (default 3 ticks = 100 ms)
-//   SK1_NET_OWN_VIEW=1               with one player on this device, show only that player's view, full screen,
-//                                    in multiplayer races instead of the split screen
+//   SK1_NET_OWN_VIEW=1               races show only this device's players instead of the split screen: one player
+//                                    full screen, or two players split top and bottom (patches/netplay_view.c)
+//   SK1_NET_OWN_VIEW=2               as 1, and with one player on this device the others appear in small windows
+//                                    down the right side, in race order (picture-in-picture)
+//   SK1_NET_NAME=name                this device's player name, shown on the others' picture-in-picture windows
 //
 // During a session both machines use an in-memory copy of the host's save, so neither real save file changes.
 //

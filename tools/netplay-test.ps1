@@ -8,7 +8,8 @@
 #   -Joiners takes the local player count of each joining copy, e.g. -Joiners 1,1,1 for four copies of one player,
 #   or -HostPlayers 2 -Joiners 2 for two copies with two players each.
 #   -SnapshotTicks 100,200 saves raw RDRAM from every copy after those ticks (for byte-level comparison).
-#   -OwnView shows each copy only its own player, full screen, in races.
+#   -OwnView shows each copy only its own player, full screen, in races; -Pip also shows the others in small
+#   windows down the right side. Each copy is named after its role (HOST, JOIN1, ...).
 #   -RecordedPlayers keeps the game's player count at the recording's (e.g. 2 players with four copies), so the
 #   recorded race plays out exactly and the extra copies follow along; without it extra players repeat the recorded
 #   players' inputs.
@@ -25,6 +26,7 @@ param(
     [int]$TimeoutMinutes = 12,
     [int]$KillJoinerAfterSeconds = 0,
     [switch]$OwnView,
+    [switch]$Pip,
     [switch]$RecordedPlayers,
     [string]$SnapshotTicks = ""
 )
@@ -61,7 +63,8 @@ function Start-Copy([string]$role, [int]$players, [string]$instance) {
     $env:SK1_NET_SIM_LOSS = "$Loss"
     $env:SK1_NET_SIM_LATENCY = "$Latency"
     $env:SK1_NET_SIM_JITTER = "$Jitter"
-    $env:SK1_NET_OWN_VIEW = $(if ($OwnView) { "1" } else { "" })
+    $env:SK1_NET_OWN_VIEW = $(if ($Pip) { "2" } elseif ($OwnView) { "1" } else { "" })
+    $env:SK1_NET_NAME = $role.ToUpper()
     $env:SK1_NET_RECORDED_PLAYERS = $(if ($RecordedPlayers) { "1" } else { "" })
     if ($role -eq "host") {
         $env:SK1_NET_HOST = "$Port"; $env:SK1_NET_JOIN = ""; $env:SK1_NET_DELAY = $(if ($Delay -gt 0) { "$Delay" } else { "" }); $env:SK1_NET_PLAYERS = "$total"
