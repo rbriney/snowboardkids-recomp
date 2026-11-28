@@ -491,7 +491,21 @@ if (ANDROID)
     target_include_directories(recompui PRIVATE ${CMAKE_SOURCE_DIR}/src/main)
 endif()
 
+# The registration files include code generated from the patches (function tables in recomp_overlays.inl, funcs.h).
+# Without an explicit dependency an incremental build can compile them before that code is regenerated, linking
+# tables that point at the previous patch build's functions: undefined symbols, or crashes in unrelated functions.
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/src/main/register_overlays.cpp
+    ${CMAKE_SOURCE_DIR}/src/main/register_patches.cpp
+    PROPERTIES OBJECT_DEPENDS
+        "${CMAKE_SOURCE_DIR}/RecompiledPatches/recomp_overlays.inl;${CMAKE_SOURCE_DIR}/RecompiledPatches/funcs.h;${CMAKE_SOURCE_DIR}/RecompiledPatches/patches_bin.h")
+
 if(SK1_ENABLE_JP)
+    set_source_files_properties(
+        ${CMAKE_SOURCE_DIR}/src/main/register_overlays_jp.cpp
+        ${CMAKE_SOURCE_DIR}/src/main/register_patches_jp.cpp
+        PROPERTIES OBJECT_DEPENDS
+            "${CMAKE_SOURCE_DIR}/RecompiledPatchesJP/recomp_overlays.inl;${CMAKE_SOURCE_DIR}/RecompiledPatchesJP/funcs.h;${CMAKE_SOURCE_DIR}/RecompiledPatchesJP/patches_bin.h")
     target_sources(SnowboardKidsRecompiled PRIVATE
         ${CMAKE_SOURCE_DIR}/src/main/register_overlays_jp.cpp
         ${CMAKE_SOURCE_DIR}/src/main/register_patches_jp.cpp
