@@ -270,6 +270,10 @@ struct Client {
     std::string name;            // player name from its HELLO
 };
 
+// Outside Session, which finish_lobby_session resets while other threads may be about to lock these.
+std::mutex save_mutex;   // guards Session::save
+std::mutex status_mutex; // guards Session::status
+
 struct Session {
     bool initialised = false;
     bool enabled = false;
@@ -308,7 +312,6 @@ struct Session {
     uint16_t local_port = 0;
     std::string local_address_text; // host: "a.b.c.d:port" for the waiting screen
 
-    std::mutex save_mutex;
     std::vector<uint8_t> save;
     uint32_t have_mask = 0;
     bool welcomed = false;
@@ -348,13 +351,12 @@ struct Session {
     uint8_t pause_id = 0;
     uint8_t ready_mask = 0; // ports ready during the current pause
     std::array<sk1net::PlayerState, port_count> port_states{};
-    std::array<bool, port_count> a_was_down{};
+    std::array<uint16_t, port_count> buttons_down{}; // per local player, at the last local_button_pressed
     uint32_t sequence = 0;
     uint32_t host_last_sequence = 0;
     bool waiting_for_host = false; // joiner: shown when the host has been quiet a while
     bool host_away = false;        // joiner: the host sent Away and has not sent a newer INPUT packet since
     uint32_t host_away_sequence = 0;
-    std::mutex status_mutex;
     sk1net::OverlayStatus status;
 
     // Statistics, logged every stats_interval ticks.
@@ -486,6 +488,38 @@ void send_to(const sockaddr_in& to, const void* data, size_t size) {
     send_now(to, data, size);
 }
 
+// What app_event_watch needs, copied here because it runs on the app's UI thread while the game thread plays.
+struct AwayInfo {
+    bool active = false;       // a session is running or waiting to start
+    bool host_playing = false;
+    socket_t sock = invalid_socket;
+    AwayPacket packet{};
+    std::array<sockaddr_in, max_clients> targets{};
+    uint32_t target_count = 0;
+};
+std::mutex away_mutex;
+AwayInfo away_info;
+
+void update_away_info() {
+    AwayInfo info;
+    info.active = session.enabled && !session.ended;
+    info.host_playing = session.is_host && session.started;
+    info.sock = session.sock;
+    fill_header(info.packet.header, Away);
+    info.packet.sequence = session.sequence;
+    if (session.is_host) {
+        for (const Client& client : session.clients) {
+            if (client.used && !client.dropped) {
+                info.targets[info.target_count++] = client.address;
+            }
+        }
+    } else if (session.welcomed) {
+        info.targets[info.target_count++] = session.host_address;
+    }
+    std::lock_guard lock{ away_mutex };
+    away_info = info;
+}
+
 bool owns_port(uint8_t id, uint32_t port) {
     return port < port_count && session.owners[port] == id;
 }
@@ -560,6 +594,7 @@ void send_inputs() {
         }
         send_input_packet(session.host_address, session.host_acks, ports);
     }
+    update_away_info();
 }
 
 std::filesystem::path log_folder();
@@ -660,7 +695,7 @@ void handle_input(const uint8_t* data, size_t size, uint8_t sender) {
             if (header.pause_id != session.pause_id) {
                 // A new pause: our own A presses must be fresh.
                 session.ready_mask = 0;
-                session.a_was_down.fill(true);
+                session.buttons_down.fill(0xFFFF);
             }
             session.pause_id = header.pause_id;
             session.paused = header.paused != 0;
@@ -993,7 +1028,7 @@ void joiner_process(const uint8_t* data, size_t size, const Header& h, const soc
             if (size >= sizeof(SaveChunkPacket)) {
                 const SaveChunkPacket* p = reinterpret_cast<const SaveChunkPacket*>(data);
                 if (p->index < chunk_count && !(session.have_mask & (1u << p->index))) {
-                    std::lock_guard lock{ session.save_mutex };
+                    std::lock_guard lock{ save_mutex };
                     std::memcpy(session.save.data() + p->index * chunk_size, p->data, chunk_size);
                     session.have_mask |= 1u << p->index;
                 }
@@ -1343,31 +1378,24 @@ void drop_client(uint8_t index) {
 std::atomic<bool> pause_after_returning{ false };
 
 int SDLCALL app_event_watch(void*, SDL_Event* event) {
-    if (!session.enabled || session.ended) {
+    if (event->type != SDL_APP_DIDENTERFOREGROUND && event->type != SDL_APP_WILLENTERBACKGROUND) {
+        return 0;
+    }
+    std::lock_guard lock{ away_mutex }; // held while sending, so the socket and log stay open
+    if (!away_info.active) {
         return 0;
     }
     if (event->type == SDL_APP_DIDENTERFOREGROUND) {
-        if (session.is_host && session.started) {
+        if (away_info.host_playing) {
             pause_after_returning = true;
         }
         return 0;
     }
-    if (event->type != SDL_APP_WILLENTERBACKGROUND) {
-        return 0;
-    }
-    AwayPacket away{};
-    fill_header(away.header, Away);
-    away.sequence = session.sequence;
     // A few copies: there is no chance to resend once the app is frozen.
     for (int i = 0; i < 3; i++) {
-        if (session.is_host) {
-            for (const Client& client : session.clients) {
-                if (client.used && !client.dropped) {
-                    send_now(client.address, &away, sizeof(away));
-                }
-            }
-        } else if (session.welcomed) {
-            send_now(session.host_address, &away, sizeof(away));
+        for (uint32_t t = 0; t < away_info.target_count; t++) {
+            sendto(away_info.sock, reinterpret_cast<const char*>(&away_info.packet), sizeof(away_info.packet), 0,
+                reinterpret_cast<const sockaddr*>(&away_info.targets[t]), sizeof(away_info.targets[t]));
         }
     }
     log_msg("switching to another app: told the other players");
@@ -1398,14 +1426,14 @@ void wait_for_start() {
         // The host's save is the session save (when replaying a recording for a test, the save it started from).
         std::vector<uint8_t> recorded;
         if (sk1det::replay_save(recorded)) {
-            std::lock_guard lock{ session.save_mutex };
+            std::lock_guard lock{ save_mutex };
             session.save = recorded;
         } else {
             std::ifstream in(session.lobby_mode ? std::filesystem::u8path(session.save_path)
                                                 : ultramodern::get_save_file_path(),
                 std::ios::binary);
             if (in) {
-                std::lock_guard lock{ session.save_mutex };
+                std::lock_guard lock{ save_mutex };
                 in.read(reinterpret_cast<char*>(session.save.data()), save_size);
             }
         }
@@ -1413,7 +1441,7 @@ void wait_for_start() {
     }
     auto last_send = clock_type::time_point{};
     auto last_log = clock_type::now();
-    session.a_was_down.fill(true); // buttons held when the wait begins (e.g. from the lobby) do not count
+    session.buttons_down.fill(0xFFFF); // buttons held when the wait begins (e.g. from the lobby) do not count
     while (!session.started && !session.ended) {
         const auto now = clock_type::now();
         // In the lobby the Netplay screen's buttons start or cancel. Otherwise (the game launched straight into
@@ -1448,7 +1476,7 @@ void wait_for_start() {
                 }
                 if (session.stun_resolved) {
                     uint8_t request[20];
-                    const size_t length = sk1net_internet::make_stun_request(request);
+                    const size_t length = sk1net_internet::make_stun_request(request, session.stun_tries == 0);
                     send_now(session.stun_server, request, length);
                     session.stun_tries++;
                 }
@@ -1681,7 +1709,8 @@ void publish_status() {
         rt64_set_force_present(forcing_present ? 1 : 0);
         log_msg("overlay %s", forcing_present ? "shown (forcing presents)" : "hidden");
     }
-    std::lock_guard lock{ session.status_mutex };
+    update_away_info();
+    std::lock_guard lock{ status_mutex };
     session.status = status;
 }
 
@@ -1691,9 +1720,9 @@ bool local_button_pressed(uint32_t local_index, uint16_t mask) {
     float x = 0.0f;
     float y = 0.0f;
     recompinput::profiles::get_n64_input(static_cast<int>(local_index), &buttons, &x, &y);
-    const bool down = (buttons & mask) != 0;
-    const bool pressed = down && !session.a_was_down[local_index];
-    session.a_was_down[local_index] = down;
+    uint16_t& was_down = session.buttons_down[local_index];
+    const bool pressed = (buttons & mask & ~was_down) != 0;
+    was_down = static_cast<uint16_t>((was_down & ~mask) | (buttons & mask)); // the other buttons are checked separately
     return pressed;
 }
 
@@ -1731,7 +1760,7 @@ void host_begin_pause(const char* reason) {
     session.paused = true;
     session.pause_id++;
     session.ready_mask = 0;
-    session.a_was_down.fill(true); // a button already held does not count as ready
+    session.buttons_down.fill(0xFFFF); // a button already held does not count as ready
     log_msg("paused (%s)", reason);
     publish_status();
     send_inputs();
@@ -1879,7 +1908,7 @@ std::string sk1net::current_notice() {
 }
 
 sk1net::OverlayStatus sk1net::overlay_status() {
-    std::lock_guard lock{ session.status_mutex };
+    std::lock_guard lock{ status_mutex };
     sk1net::OverlayStatus status = session.status;
     if (session.ended) {
         status.visible = false;
@@ -1941,6 +1970,10 @@ std::string sk1net::finish_lobby_session() {
     }
     // Ended (or never got going): close everything, so the next attempt starts from scratch.
     std::string reason = session.end_reason;
+    {
+        std::lock_guard lock{ away_mutex };
+        away_info = {}; // app_event_watch no longer uses the socket or the log
+    }
     if (session.sock != invalid_socket) {
 #ifdef _WIN32
         closesocket(session.sock);
@@ -1952,8 +1985,11 @@ std::string sk1net::finish_lobby_session() {
         std::fclose(session.log);
     }
     SDL_DelEventWatch(app_event_watch, nullptr);
-    session.~Session();
-    new (&session) Session();
+    {
+        std::scoped_lock lock{ save_mutex, status_mutex };
+        session.~Session();
+        new (&session) Session();
+    }
     lobby_state_value = static_cast<int>(LobbyState::Ended);
     return reason;
 }
@@ -2045,7 +2081,7 @@ void sk1net::pre_tick(uint8_t* rdram, gpr inputs, bool music_active) {
             if (waiting != session.waiting_for_host) {
                 session.waiting_for_host = waiting;
                 if (waiting) {
-                    session.a_was_down.fill(true); // a Start already held does not count as leaving
+                    session.buttons_down.fill(0xFFFF); // a Start already held does not count as leaving
                 }
                 publish_status();
             }
@@ -2142,7 +2178,7 @@ bool sk1net::save_read(uint8_t* rdram, gpr dst, uint32_t offset, uint32_t size) 
     if (!session.started && !session.ended) {
         wait_for_start();
     }
-    std::lock_guard lock{ session.save_mutex };
+    std::lock_guard lock{ save_mutex };
     for (uint32_t i = 0; i < size; i++) {
         MEM_B(i, dst) = session.save[offset + i];
     }
@@ -2153,7 +2189,7 @@ bool sk1net::session_save(std::vector<uint8_t>& out) {
     if (!session.enabled || !session.started) {
         return false;
     }
-    std::lock_guard lock{ session.save_mutex };
+    std::lock_guard lock{ save_mutex };
     out = session.save;
     return true;
 }
@@ -2164,7 +2200,7 @@ bool sk1net::save_write(uint8_t* rdram, gpr src, uint32_t offset, uint32_t size)
     if (!session.enabled) {
         return false;
     }
-    std::lock_guard lock{ session.save_mutex };
+    std::lock_guard lock{ save_mutex };
     for (uint32_t i = 0; i < size; i++) {
         session.save[offset + i] = MEM_B(i, src);
     }

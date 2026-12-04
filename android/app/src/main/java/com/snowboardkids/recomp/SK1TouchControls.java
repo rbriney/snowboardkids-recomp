@@ -99,7 +99,6 @@ public class SK1TouchControls extends View {
         text.setTextAlign(Paint.Align.CENTER);
         text.setFakeBoldText(true);
         text.setShadowLayer(4f, 0f, 0f, 0xC0000000);
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null); // text shadows need software rendering on some devices
         setHapticFeedbackEnabled(true);
     }
 
@@ -202,8 +201,8 @@ public class SK1TouchControls extends View {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 Control c = findControl(event.getX(index), event.getY(index));
-                if (c == null || (c.pressed && c.kind != Kind.STICK)) {
-                    // Not ours: let the game surface receive this pointer.
+                if (c == null || c.pressed) {
+                    // Not ours, or held by another finger: let the game surface receive this pointer.
                     return action != MotionEvent.ACTION_DOWN;
                 }
                 pointerControls.put(event.getPointerId(index), c);

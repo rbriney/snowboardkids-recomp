@@ -11,18 +11,26 @@ import java.io.OutputStream;
 /**
  * Copies the packaged assets (fonts, rcss, images) from the APK to the app's
  * internal storage so the native code can access them through the regular
- * filesystem.
+ * filesystem. Done once per installed version of the app.
  */
 public final class SK1AssetCopier {
     private SK1AssetCopier() {}
 
     public static void extractAssets(Context context, File destDir) {
         AssetManager am = context.getAssets();
+        File stamp = new File(destDir.getParentFile(), destDir.getName() + ".installed");
         try {
+            long installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+            if (destDir.exists() && stamp.lastModified() / 1000 == installed / 1000) {
+                return;
+            }
             if (!destDir.exists()) {
                 destDir.mkdirs();
             }
             copyAssetTree(am, "", destDir);
+            // Written last, so an interrupted copy is repeated.
+            new FileOutputStream(stamp).close();
+            stamp.setLastModified(installed);
         } catch (Exception e) {
             throw new RuntimeException("Failed to extract assets", e);
         }

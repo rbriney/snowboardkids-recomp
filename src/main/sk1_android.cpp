@@ -17,7 +17,6 @@
 #include <mutex>
 
 namespace {
-    JavaVM* g_java_vm = nullptr;
     std::filesystem::path g_internal_root;
     std::filesystem::path g_asset_root;
     std::filesystem::path g_external_root;
@@ -128,22 +127,9 @@ namespace sk1android {
     }
 
     JNIEnv* get_env() {
-        if (g_java_vm == nullptr) {
-            // SDL2 owns JNI_OnLoad on Android, so capture the JavaVM through it.
-            JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
-            if (env != nullptr) {
-                env->GetJavaVM(&g_java_vm);
-            }
-        }
-        if (g_java_vm == nullptr) {
-            return nullptr;
-        }
-        JNIEnv* env = nullptr;
-        jint res = g_java_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
-        if (res == JNI_EDETACHED) {
-            g_java_vm->AttachCurrentThread(&env, nullptr);
-        }
-        return env;
+        // SDL attaches this thread to the JVM if needed, and detaches it when the thread ends (Android aborts the app
+        // if an attached thread ends without detaching).
+        return static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
     }
 
     void open_file_dialog(bool multi, file_dialog_result& out_result) {

@@ -55,6 +55,7 @@ static f32 sPipTop[VIEWPORT_COUNT];
 static s32 sPipPlaced;
 
 // Struct assignment would compile to a memcpy call, which patch code cannot make.
+_Static_assert(sizeof(ViewportState) % sizeof(u32) == 0, "copyViewport copies whole words");
 static void copyViewport(ViewportState *to, const ViewportState *from) {
     volatile u32 *dst = (volatile u32 *)to; // volatile: keeps the compiler from turning the loop into memcpy
     const u32 *src = (const u32 *)from;

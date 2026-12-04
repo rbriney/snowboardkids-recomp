@@ -25,7 +25,8 @@ namespace sk1net_internet {
     constexpr const char* stun_host = "stun.l.google.com";
     constexpr uint16_t stun_port = 19302;
     bool resolve_stun_server(sockaddr_in& out);         // blocking DNS lookup
-    size_t make_stun_request(uint8_t (&buffer)[20]);    // a binding request with a fresh transaction id
+    // A binding request. Retries of one lookup share a transaction id, so a late reply to an earlier try still counts.
+    size_t make_stun_request(uint8_t (&buffer)[20], bool new_lookup);
     bool is_stun_packet(const uint8_t* data, size_t size);
     // Reads the mapped address from a binding response to the last request; "a.b.c.d:port", or "" if not one.
     std::string parse_stun_response(const uint8_t* data, size_t size);

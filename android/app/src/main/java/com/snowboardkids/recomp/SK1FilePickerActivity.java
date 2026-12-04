@@ -36,6 +36,9 @@ public class SK1FilePickerActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            return; // recreated while the picker is open: its result is still on the way
+        }
 
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.addCategory(Intent.CATEGORY_OPENABLE);
@@ -62,6 +65,13 @@ public class SK1FilePickerActivity extends Activity {
 
         boolean multi = pendingMulti;
         int id = pendingId;
+        if (id < 0) {
+            // Android ended the app while the picker was open: nothing is waiting for the file any more, and the
+            // native library is not loaded.
+            finish();
+            return;
+        }
+        pendingId = -1;
         if (resultCode != RESULT_OK || data == null) {
             deliver(id, multi, null);
             finish();

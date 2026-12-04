@@ -266,6 +266,9 @@ std::vector<std::string> ssdp_search() {
                 continue;
             }
             const size_t start = reply.find_first_not_of(" \t", at + 10);
+            if (start == std::string::npos) {
+                continue; // malformed: nothing after "location:"
+            }
             const size_t end = reply.find_first_of("\r\n", start);
             const std::string location = reply.substr(start, end - start);
             if (std::find(locations.begin(), locations.end(), location) == locations.end()) {
@@ -467,10 +470,12 @@ bool sk1net_internet::resolve_stun_server(sockaddr_in& out) {
     return true;
 }
 
-size_t sk1net_internet::make_stun_request(uint8_t (&buffer)[20]) {
+size_t sk1net_internet::make_stun_request(uint8_t (&buffer)[20], bool new_lookup) {
     static std::mt19937 rng{ std::random_device{}() };
-    for (uint8_t& b : stun_transaction) {
-        b = static_cast<uint8_t>(rng());
+    if (new_lookup) {
+        for (uint8_t& b : stun_transaction) {
+            b = static_cast<uint8_t>(rng());
+        }
     }
     buffer[0] = 0x00; // Binding request
     buffer[1] = 0x01;

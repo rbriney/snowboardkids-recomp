@@ -125,6 +125,7 @@ struct Lobby {
     recompui::Radio* host_view = nullptr;
     recompui::Radio* join_view = nullptr;
     recompui::TextInput* name_input = nullptr;
+    recompui::Label* host_message = nullptr;  // why the last attempt to host ended
     recompui::Label* join_message = nullptr;  // why the last attempt to join ended
     std::u8string game_id;
 
@@ -152,13 +153,13 @@ void start_with_env(Page from) {
     sk1net::stop_discovery();
     const std::filesystem::path save = recomp::get_config_path() / "saves" / (lobby.game_id + u8".bin");
     lobby.return_page = from;
+    lobby.host_message->set_text("");
     lobby.join_message->set_text("");
     const std::u8string save_text = save.u8string();
     if (!sk1net::begin_lobby_session(std::string(save_text.begin(), save_text.end()))) {
         const std::string reason = sk1net::finish_lobby_session();
-        lobby.join_message->set_text(reason);
-        lobby.join_message->set_display(recompui::Display::Block);
-        show_page(Page::Join);
+        (from == Page::Host ? lobby.host_message : lobby.join_message)->set_text(reason);
+        show_page(from);
         return;
     }
     show_page(Page::Waiting);
@@ -328,6 +329,9 @@ void create_lobby() {
     lobby.host_view = make_view_choice(lobby.host_page);
     lobby.host_address = lobby.context.create_element<Label>(lobby.host_page, "", LabelStyle::Normal);
     lobby.host_address->set_white_space(WhiteSpace::Normal);
+    lobby.host_message = lobby.context.create_element<Label>(lobby.host_page, "", LabelStyle::Normal);
+    lobby.host_message->set_white_space(WhiteSpace::Normal);
+    lobby.host_message->set_color(Color{ 255, 190, 120, 255 });
     Element* host_actions = make_row(lobby.host_page);
     lobby.host_button = lobby.context.create_element<Button>(host_actions, "Host game", ButtonStyle::Primary);
     lobby.host_button->add_pressed_callback(host_game);
@@ -399,6 +403,7 @@ void sk1net_lobby::open(const std::u8string& game_id, std::function<void()> star
         create_lobby();
     }
     lobby.context.open();
+    lobby.host_message->set_text("");
     lobby.join_message->set_text("");
     lobby.name_input->set_text(lobby.settings.name);
     lobby.context.close();
@@ -447,12 +452,12 @@ void update_waiting_room() {
     if (state == sk1net::LobbyState::Ended) {
         const std::string reason = sk1net::finish_lobby_session();
         lobby.context.open();
-        // Cancelling or leaving yourself needs no explanation; anything else is shown on the join page.
+        // Cancelling or leaving yourself needs no explanation; anything else is shown on the page it started from.
         const bool own_choice = reason == "hosting cancelled" || reason == "you left the game";
         if (!own_choice && !reason.empty()) {
             std::string text = reason;
             text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
-            lobby.join_message->set_text(text);
+            (lobby.return_page == Page::Host ? lobby.host_message : lobby.join_message)->set_text(text);
         }
         show_page(lobby.return_page);
         lobby.context.close();
