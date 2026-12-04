@@ -411,13 +411,18 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
             );
             hasModelCallbacks = 0;
             if (pipView) {
-                // The window's depth clear and fills follow it to the right edge.
-                gEXSetRectAspect(gRegionAllocPtr++, G_EX_ASPECT_ADJUST);
+                // The window's depth clear and fills follow it to the right edge. Stretch them like the window's
+                // scissor and viewport (RT64 widens right-anchored viewports); ASPECT_ADJUST would make them
+                // narrower than the window, leaving its left strip uncleared.
+                gEXSetRectAspect(gRegionAllocPtr++, G_EX_ASPECT_STRETCH);
                 gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_RIGHT, G_EX_ORIGIN_RIGHT,
                                -FRAMEBUFFER_WIDTH * 4, 0, -FRAMEBUFFER_WIDTH * 4, 0);
             }
 
-            if (gViewportStates[gCurrentViewportIndex].clearFramebuffer != 0) {
+            // @recomp Race views share one depth clear at the start of the frame, which is enough while they do not
+            // overlap. A picture-in-picture window is drawn over the full-screen view, so clear its depth first or
+            // the full-screen view's nearby geometry hides the window's terrain.
+            if (gViewportStates[gCurrentViewportIndex].clearFramebuffer != 0 || pipView) {
                 gDPPipeSync(gRegionAllocPtr++);
                 gDPSetCycleType(gRegionAllocPtr++, G_CYC_FILL);
                 gDPSetRenderMode(gRegionAllocPtr++, G_RM_NOOP, G_RM_NOOP2);
@@ -616,7 +621,7 @@ RECOMP_PATCH void appendViewportDisplayLists(u8 frameIndex) {
             }
 
             if (gViewportStates[gCurrentViewportIndex].overlayAlpha != 0) {
-                gEXSetRectAspect(gRegionAllocPtr++, pipView ? G_EX_ASPECT_ADJUST : G_EX_ASPECT_AUTO);
+                gEXSetRectAspect(gRegionAllocPtr++, pipView ? G_EX_ASPECT_STRETCH : G_EX_ASPECT_AUTO);
                 if (pipView) {
                     gEXSetRectAlign(gRegionAllocPtr++, G_EX_ORIGIN_RIGHT, G_EX_ORIGIN_RIGHT,
                                    -FRAMEBUFFER_WIDTH * 4, 0, -FRAMEBUFFER_WIDTH * 4, 0);
