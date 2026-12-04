@@ -14,7 +14,7 @@ $env:Path = [Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Env
 & "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 $env:Path = ($env:Path -split ';' | Where-Object { $_ -and $_ -ne 'C:\Program Files\LLVM\bin' }) -join ';'
 $env:Path = "$sdkCmake;" + $env:Path + ";C:\Program Files\Git\usr\bin"
-if (-not $env:GAME_VERSION) { $env:GAME_VERSION = "0.1.6" }
+if (-not $env:GAME_VERSION) { $env:GAME_VERSION = "0.1.7" }
 
 Set-Location $repo
 if ($Reconfigure -and (Test-Path "$build\CMakeCache.txt")) { Remove-Item "$build\CMakeCache.txt" -Force }

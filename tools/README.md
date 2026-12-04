@@ -20,5 +20,5 @@ powershell -ExecutionPolicy Bypass -File tools\build-windows.ps1
 Tool locations (Android SDK and NDK, the MIPS-capable LLVM, Visual Studio Build Tools) are set near the top of each
 script; change them to match your machine. Release signing is in `android\sign-release.ps1`.
 
-When releasing, bump the version in `android\app\build.gradle` and `GAME_VERSION` in `build-android-native.ps1`, then
+When releasing, bump the version in `android\app\build.gradle` and `GAME_VERSION` in `build-android-native.ps1` and `build-windows.ps1`, then
 run `build-android-native.ps1 -Reconfigure`. After adding or changing a file in `patches\`, rebuild with `-Reconfigure`.
