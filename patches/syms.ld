@@ -44,6 +44,7 @@ recomp_get_netplay_view = 0x8F00012C;
 recomp_get_netplay_player_count = 0x8F000130;
 recomp_netplay_music_wait = 0x8F000134;
 recomp_get_netplay_player_name_char = 0x8F000138;
+recomp_wait_for_message = 0x8F00013C;
 sqrtf_recomp = 0x8F0000B8;
 
 /* librecomp / ultramodern reimplementations. Only libultra functions that are
@@ -61,6 +62,7 @@ osContGetReadData_recomp = 0x8F000074;
 osGetTime_recomp = 0x8F000088;
 osInvalICache_recomp = 0x8F000094;
 osViSwapBuffer_recomp = 0x8F0000BC;
+osViBlack_recomp = 0x8F000140;
 osPiStartDma_recomp = 0x8F0000F0;
 osAiGetLength_recomp = 0x8F0000FC;
 osAiSetNextBuffer_recomp = 0x8F000100;

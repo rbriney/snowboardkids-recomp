@@ -17,7 +17,7 @@ $env:Path = ($env:Path -split ';' | Where-Object { $_ -and $_ -ne 'C:\Program Fi
 # CMake 3.31.6 first; Git's POSIX tools last so they never shadow MSVC's link.exe.
 $env:Path = "$sdkCmake;" + $env:Path + ";C:\Program Files\Git\usr\bin"
 $env:VCPKG_ROOT = "$repo\build-vcpkg"
-if (-not $env:GAME_VERSION) { $env:GAME_VERSION = "0.0.0-android-dev" }
+if (-not $env:GAME_VERSION) { $env:GAME_VERSION = "0.1.6" }
 
 Set-Location $repo
 if ($Reconfigure -or -not (Test-Path "$build\build.ninja")) {

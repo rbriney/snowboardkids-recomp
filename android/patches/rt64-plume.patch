@@ -56,7 +56,7 @@ index 9dcfedf..892fc4b 100644
      struct RenderWindow {
          Display* display;
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index f1dd503..ad895dd 100644
+index f1dd503..6ad4617 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -15,6 +15,34 @@
@@ -303,12 +303,15 @@ index f1dd503..ad895dd 100644
              return false;
          }
  
-@@ -2322,7 +2429,68 @@ namespace plume {
+@@ -2322,7 +2429,71 @@ namespace plume {
  
          // Query surface capabilities to get the valid extent bounds.
          VkSurfaceCapabilitiesKHR surfaceCapabilities = {};
 -        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
-+        VkResult capRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
++        VkResult capRes = VK_ERROR_SURFACE_LOST_KHR; // The surface is null if creating the previous swapchain failed.
++        if (surface != VK_NULL_HANDLE) {
++            capRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
++        }
 +        PLUME_LOG("[swapchain] resize(): surfaceCapabilities capRes=0x%X current=%ux%u min=%ux%u max=%ux%u", capRes, surfaceCapabilities.currentExtent.width, surfaceCapabilities.currentExtent.height, surfaceCapabilities.minImageExtent.width, surfaceCapabilities.minImageExtent.height, surfaceCapabilities.maxImageExtent.width, surfaceCapabilities.maxImageExtent.height);
 +
 +        // The Vulkan surface can become invalid when the underlying native window is
@@ -373,7 +376,7 @@ index f1dd503..ad895dd 100644
  
          // Clamp the extent to the surface capabilities' min/max bounds.
          // This is required because the window size may differ from the valid surface extent
-@@ -2330,6 +2498,8 @@ namespace plume {
+@@ -2330,6 +2501,8 @@ namespace plume {
          width = std::clamp(width, surfaceCapabilities.minImageExtent.width, surfaceCapabilities.maxImageExtent.width);
          height = std::clamp(height, surfaceCapabilities.minImageExtent.height, surfaceCapabilities.maxImageExtent.height);
  
@@ -382,12 +385,24 @@ index f1dd503..ad895dd 100644
          createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
          createInfo.surface = surface;
          createInfo.minImageCount = desc.textureCount;
-@@ -2348,10 +2518,15 @@ namespace plume {
+@@ -2348,10 +2521,27 @@ namespace plume {
  
          VkResult res = vkCreateSwapchainKHR(commandQueue->device->vk, &createInfo, nullptr, &vk);
          if (res != VK_SUCCESS) {
 -            fprintf(stderr, "vkCreateSwapchainKHR failed with error code 0x%X.\n", res);
 +            PLUME_LOG("[swapchain] vkCreateSwapchainKHR failed with error code 0x%X (format 0x%X, %ux%u)", res, pickedSurfaceFormat.format, width, height);
++
++            // The old swapchain's image views are gone and it can't be presented to any more. Release it, so isEmpty()
++            // makes the present loop skip rendering instead of using it.
++            vk = createInfo.oldSwapchain;
++            releaseSwapChain();
++
++#   if defined(PLUME_SDL_VULKAN_ENABLED) && defined(__ANDROID__)
++            // Android took the window away (the app went into the background), although the surface capabilities could
++            // still be queried. Create a new surface once there is a window again.
++            vkDestroySurfaceKHR(commandQueue->device->renderInterface->instance, surface, nullptr);
++            surface = VK_NULL_HANDLE;
++#   endif
              return false;
          }
  
@@ -399,7 +414,7 @@ index f1dd503..ad895dd 100644
          // Store the chosen present mode to identify later whether the swapchain needs to be recreated.
          createdPresentMode = requiredPresentMode;
  
-@@ -2376,7 +2551,7 @@ namespace plume {
+@@ -2376,7 +2566,7 @@ namespace plume {
          res = vkGetSwapchainImagesKHR(commandQueue->device->vk, vk, &desc.textureCount, images.data());
          if (res != VK_SUCCESS) {
              releaseSwapChain();
@@ -408,7 +423,7 @@ index f1dd503..ad895dd 100644
              return false;
          }
  
-@@ -2447,6 +2622,10 @@ namespace plume {
+@@ -2447,6 +2637,10 @@ namespace plume {
      }
  
      uint32_t VulkanSwapChain::getRefreshRate() const {
@@ -419,7 +434,7 @@ index f1dd503..ad895dd 100644
          VkRefreshCycleDurationGOOGLE refreshCycle = {};
          VkResult res = vkGetRefreshCycleDurationGOOGLE(commandQueue->device->vk, vk, &refreshCycle);
          if (res != VK_SUCCESS) {
-@@ -2487,7 +2666,8 @@ namespace plume {
+@@ -2487,7 +2681,8 @@ namespace plume {
  
          VulkanCommandSemaphore *interfaceSemaphore = static_cast<VulkanCommandSemaphore *>(signalSemaphore);
          VkResult res = vkAcquireNextImageKHR(commandQueue->device->vk, vk, UINT64_MAX, interfaceSemaphore->vk, VK_NULL_HANDLE, textureIndex);
@@ -429,7 +444,7 @@ index f1dd503..ad895dd 100644
              return false;
          }
  
-@@ -2946,16 +3126,28 @@ namespace plume {
+@@ -2946,16 +3141,28 @@ namespace plume {
          switch (interfacePipeline->type) {
          case VulkanPipeline::Type::Compute: {
              const VulkanComputePipeline *computePipeline = static_cast<const VulkanComputePipeline *>(interfacePipeline);
@@ -458,7 +473,7 @@ index f1dd503..ad895dd 100644
              vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, raytracingPipeline->vk);
              break;
          }
-@@ -3076,13 +3268,24 @@ namespace plume {
+@@ -3076,13 +3283,24 @@ namespace plume {
          }
      }
  
@@ -484,7 +499,7 @@ index f1dd503..ad895dd 100644
              }
  
              if (!scissorVector.empty()) {
-@@ -3091,7 +3294,7 @@ namespace plume {
+@@ -3091,7 +3309,7 @@ namespace plume {
          }
          else {
              // Single element fast path.
@@ -493,7 +508,7 @@ index f1dd503..ad895dd 100644
              vkCmdSetScissor(vk, 0, 1, &scissor);
          }
      }
-@@ -3494,6 +3697,10 @@ namespace plume {
+@@ -3494,6 +3712,10 @@ namespace plume {
          assert(setIndex < pipelineLayout->descriptorSetLayouts.size());
  
          const VulkanDescriptorSet *interfaceSet = static_cast<const VulkanDescriptorSet *>(descriptorSet);
@@ -504,7 +519,7 @@ index f1dd503..ad895dd 100644
          vkCmdBindDescriptorSets(vk, bindPoint, pipelineLayout->vk, setIndex, 1, &interfaceSet->vk, 0, nullptr);
      }
  
-@@ -3601,11 +3808,15 @@ namespace plume {
+@@ -3601,11 +3823,15 @@ namespace plume {
          submitInfo.pCommandBuffers = commandBuffers.data();
          submitInfo.commandBufferCount = uint32_t(commandBuffers.size());
  
@@ -522,7 +537,7 @@ index f1dd503..ad895dd 100644
          }
  
          if (!signalSemaphoreVector.empty()) {
-@@ -3901,6 +4112,20 @@ namespace plume {
+@@ -3901,6 +4127,20 @@ namespace plume {
          deviceFeatures.pNext = featuresChain;
          vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures);
  
@@ -543,7 +558,7 @@ index f1dd503..ad895dd 100644
          // Check for properties.
          if (rayTracingFound) {
              rtPipelineProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
-@@ -4469,6 +4694,15 @@ namespace plume {
+@@ -4469,6 +4709,15 @@ namespace plume {
              fprintf(stderr, "volkInitialize failed with error code 0x%X.\n", res);
              return;
          }

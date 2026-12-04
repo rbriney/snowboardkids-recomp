@@ -112,6 +112,23 @@ index 57a3c4d..2b3c748 100644
      target_link_libraries(rt64 ${SDL2_LIBRARIES})
  endif()
  
+diff --git a/src/common/rt64_user_configuration.cpp b/src/common/rt64_user_configuration.cpp
+index cc35442..2307b80 100644
+--- a/src/common/rt64_user_configuration.cpp
++++ b/src/common/rt64_user_configuration.cpp
+@@ -81,7 +81,12 @@ namespace RT64 {
+         refreshRateTarget = 60;
+         internalColorFormat = InternalColorFormat::Automatic;
+         hardwareResolve = HardwareResolve::Automatic;
++#   if defined(__ANDROID__)
++        // Keeping the GPU awake between frames drains the battery, even while the app is in the background.
++        idleWorkActive = false;
++#   else
+         idleWorkActive = true;
++#   endif
+         developerMode = false;
+     }
+ 
 diff --git a/src/common/rt64_user_paths.cpp b/src/common/rt64_user_paths.cpp
 index f38d8eb..51bb58b 100644
 --- a/src/common/rt64_user_paths.cpp

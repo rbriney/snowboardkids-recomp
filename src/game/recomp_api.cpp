@@ -229,6 +229,13 @@ extern "C" void recomp_set_game_player_count(uint8_t* rdram, recomp_context* ctx
     }
 }
 
+// void recomp_wait_for_message(void), for patches/main_loop_wait.c: sleeps until a message arrives from outside the
+// game's threads, then lets a higher-priority game thread run.
+extern "C" void recomp_wait_for_message(uint8_t* rdram, recomp_context* ctx) {
+    ultramodern::wait_for_external_message(PASS_RDRAM1);
+    ultramodern::check_running_queue(PASS_RDRAM1);
+}
+
 // librecomp's save-buffer functions are not exposed in a header.
 void save_write(RDRAM_ARG PTR(void) rdram_address, uint32_t offset, uint32_t count);
 void save_read(RDRAM_ARG PTR(void) rdram_address, uint32_t offset, uint32_t count);

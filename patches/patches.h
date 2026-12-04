@@ -23,6 +23,7 @@
 #define osSendMesg osSendMesg_recomp
 #define osViGetCurrentFramebuffer osViGetCurrentFramebuffer_recomp
 #define osViSwapBuffer osViSwapBuffer_recomp
+#define osViBlack osViBlack_recomp
 #define osWritebackDCache osWritebackDCache_recomp
 #define osWritebackDCacheAll osWritebackDCacheAll_recomp
 #define osInvalICache osInvalICache_recomp

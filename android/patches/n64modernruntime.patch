@@ -1,3 +1,71 @@
+diff --git a/librecomp/src/mods.cpp b/librecomp/src/mods.cpp
+index 0f7de83..eeef288 100644
+--- a/librecomp/src/mods.cpp
++++ b/librecomp/src/mods.cpp
+@@ -168,6 +168,8 @@ void protect(void* target_func, uint64_t old_flags) {
+ #else
+ #  include <unistd.h>
+ #  include <dlfcn.h>
++#  include <cerrno>
++#  include <cstring>
+ #  include <sys/mman.h>
+ 
+ class recomp::mods::DynamicLibrary {
+@@ -227,25 +229,43 @@ private:
+     uint32_t api_version;
+ };
+ 
+-void unprotect(void* target_func, uint64_t* old_flags) {
+-    // Align the address to a page boundary.
+-    uintptr_t page_start = (uintptr_t)target_func;
+-    int page_size = getpagesize();
+-    page_start = (page_start / page_size) * page_size;
++// The pages holding the 16 bytes that patch_func writes, which can cross a page boundary.
++static std::pair<uintptr_t, size_t> patched_pages(void* target_func) {
++    const uintptr_t page_size = static_cast<uintptr_t>(getpagesize());
++    const uintptr_t start = reinterpret_cast<uintptr_t>(target_func) / page_size * page_size;
++    const uintptr_t end = (reinterpret_cast<uintptr_t>(target_func) + 16 + page_size - 1) / page_size * page_size;
++    return { start, end - start };
++}
+ 
+-    int result = mprotect((void*)page_start, page_size, PROT_READ | PROT_WRITE);
++void unprotect(void* target_func, uint64_t* old_flags) {
++    const auto [start, size] = patched_pages(target_func);
+     *old_flags = 0;
++
++#if defined(__ANDROID__)
++    // Android does not let an app make a modified page of a library executable again (SELinux "execmod"), but it does
++    // allow executable anonymous memory. Put an anonymous copy of the pages in their place and patch that.
++    void* copy = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (copy != MAP_FAILED) {
++        memcpy(copy, reinterpret_cast<void*>(start), size);
++        if (mremap(copy, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, reinterpret_cast<void*>(start)) != MAP_FAILED) {
++            return;
++        }
++        munmap(copy, size);
++    }
++    fprintf(stderr, "Failed to make a function patchable: %s\n", strerror(errno));
++#endif
++
++    int result = mprotect(reinterpret_cast<void*>(start), size, PROT_READ | PROT_WRITE);
+     (void)result;
+ }
+ 
+ void protect(void* target_func, uint64_t old_flags) {
+-    // Align the address to a page boundary.
+-    uintptr_t page_start = (uintptr_t)target_func;
+-    int page_size = getpagesize();
+-    page_start = (page_start / page_size) * page_size;
++    const auto [start, size] = patched_pages(target_func);
+ 
+-    int result = mprotect((void*)page_start, page_size, PROT_READ | PROT_EXEC);
++    int result = mprotect(reinterpret_cast<void*>(start), size, PROT_READ | PROT_EXEC);
+     (void)result;
++    // ARM CPUs can otherwise keep running the old instructions.
++    __builtin___clear_cache(reinterpret_cast<char*>(start), reinterpret_cast<char*>(start + size));
+ }
+ #endif
+ 
 diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
 index 1200f77..515741c 100644
 --- a/librecomp/src/recomp.cpp
